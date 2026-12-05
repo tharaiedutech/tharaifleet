@@ -96,6 +96,7 @@ export default function App() {
       <Route path="/m/expense" element={<Guard module="expenses" action="add" el={<MobileExpense />} />} />
       <Route element={<AppShell />}>
         <Route path="/" element={<Navigate to={home} replace />} />
+        <Route path="/login" element={<Navigate to={home} replace />} />
         <Route path="/dashboard" element={<Guard module="dashboard" el={<DashboardPage />} />} />
         {crud('/vehicles/challans', 'challans', <ChallansPage />, <ChallanForm />)}
         {/* ── Phase 2 ── */}
