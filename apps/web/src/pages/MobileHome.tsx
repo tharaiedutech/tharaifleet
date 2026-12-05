@@ -5,6 +5,7 @@ import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { formatDate, formatDateTime, todayIST } from '@tharai/shared';
 import { api, errMsg } from '../api/client';
+import { BrandMark } from '../components/Brand';
 import { useAuth } from '../auth/AuthContext';
 
 function getPosition(): Promise<GeolocationPosition> {
@@ -46,7 +47,7 @@ export default function MobileHome() {
     <div style={{ maxWidth: 480, margin: '0 auto', padding: 16, minHeight: '100vh', background: '#f4f7fb' }}>
       <Space style={{ width: '100%', justifyContent: 'space-between', marginBottom: 12 }}>
         <Space>
-          <img src="/logo.svg" width={32} alt="" />
+          <BrandMark size={34} style={{ boxShadow: "0 0 0 1px #e5e7eb" }} />
           <div>
             <Typography.Text strong>Tharai Fleet</Typography.Text>
             <div style={{ fontSize: 12, color: '#8c8c8c' }}>{me.user.name}</div>

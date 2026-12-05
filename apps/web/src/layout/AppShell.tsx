@@ -7,6 +7,7 @@ import { BUILT_PHASE, formatDateTime, type MenuGroup } from '@tharai/shared';
 import { api } from '../api/client';
 import { useAuth } from '../auth/AuthContext';
 import { menuIcon } from './icons';
+import { BrandLogo, BrandMark } from '../components/Brand';
 
 const { Sider, Header, Content } = Layout;
 
@@ -49,11 +50,12 @@ function SideMenu({ onNavigate, collapsed }: { onNavigate?: () => void; collapse
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
       <Link to="/dashboard" style={{ display: 'flex', alignItems: 'center', gap: 10, padding: collapsed ? '16px 20px' : '16px 18px', color: '#fff' }}>
-        <img src="/logo.svg" width={32} height={32} alt="" />
-        {!collapsed && (
+        {collapsed ? (
+          <BrandMark size={34} />
+        ) : (
           <div style={{ lineHeight: 1.15 }}>
-            <div style={{ fontWeight: 700, fontSize: 16 }}>Tharai Fleet</div>
-            <div style={{ fontSize: 11, opacity: 0.65 }}>by Tharai Travelss</div>
+            <BrandLogo height={24} />
+            <div style={{ fontSize: 11, letterSpacing: 1.6, opacity: 0.7, marginTop: 7, textTransform: 'uppercase' }}>Fleet management</div>
           </div>
         )}
       </Link>

@@ -3,6 +3,7 @@ import { Alert, Button, Form, Input } from 'antd';
 import { useState } from 'react';
 import { errMsg } from '../api/client';
 import { useAuth } from '../auth/AuthContext';
+import { BrandLogo } from '../components/Brand';
 
 /** Winding route the bus follows (same path drawn as the road) */
 const ROUTE = 'M -20 300 C 80 300, 110 190, 210 200 S 330 330, 430 270 S 560 120, 660 170';
@@ -15,7 +16,8 @@ const CSS = `
 .tf-hero::after { content: ''; position: absolute; inset: 0; pointer-events: none;
   background-image: radial-gradient(rgba(255,255,255,.07) 1px, transparent 1px); background-size: 22px 22px; }
 .tf-hero > * { position: relative; z-index: 1; }
-.tf-brand { display: flex; align-items: center; gap: 12px; }
+.tf-brand { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.tf-product { border-left: 1px solid rgba(255,255,255,.25); padding-left: 14px; line-height: 1.2; }
 .tf-brand b { font-size: 20px; letter-spacing: .2px; }
 .tf-brand small { display: block; opacity: .7; font-size: 12px; }
 .tf-head { font-size: clamp(28px, 3.2vw, 42px); line-height: 1.15; font-weight: 700; margin: 0 0 12px; max-width: 560px; }
@@ -129,10 +131,10 @@ export default function LoginPage() {
       {/* desktop: story panel */}
       <section className="tf-hero">
         <div className="tf-brand">
-          <img src="/logo.svg" width={40} height={40} alt="" />
-          <div>
-            <b>Tharai Fleet</b>
-            <small>by Tharai Travelss · Coimbatore</small>
+          <BrandLogo height={42} />
+          <div className="tf-product">
+            <b>Fleet</b>
+            <small>Fleet management · Coimbatore</small>
           </div>
         </div>
         <div>
@@ -154,10 +156,9 @@ export default function LoginPage() {
       {/* phone: compact banner */}
       <div className="tf-mobile-hero">
         <div className="tf-brand">
-          <img src="/logo.svg" width={34} height={34} alt="" />
-          <div>
-            <b>Tharai Fleet</b>
-            <small>by Tharai Travelss</small>
+          <BrandLogo height={24} />
+          <div className="tf-product">
+            <b>Fleet</b>
           </div>
         </div>
         <RouteScene compact />
