@@ -1,0 +1,10 @@
+node_modules/
+dist/
+storage/
+.env
+*.log
+coverage/
+.claude/settings.local.json
+apps/web/dist/
+packages/shared/dist/
+.netlify/

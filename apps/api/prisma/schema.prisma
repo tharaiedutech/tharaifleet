@@ -1,0 +1,2545 @@
+// =============================================================================
+// Tharai Fleet ERP — Prisma schema (PROPOSAL, v0.1, 04-12-2026)
+// PostgreSQL. All business tables carry the standard audit block:
+//   companyId, createdById, updatedById, createdAt, updatedAt, deletedAt
+// - companyId is a plain indexed column; tenant isolation + soft-delete filtering
+//   are enforced centrally by a Prisma client extension (no per-model FK to
+//   Company, which would add ~90 back-relations to Company for no real gain).
+// - createdById/updatedById are plain columns (no FK) for the same reason.
+// - Money = Decimal(14,2); litres/km = Decimal(12,2); date-only = @db.Date.
+// - "Active/Inactive" masters use isActive + inactiveDate + inactiveReason.
+// - User-extensible lists (vehicle type, brand, designation…) are strings backed by
+//   a MasterValue lookup table, not enums. Fixed workflow states are enums.
+// =============================================================================
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─────────────────────────────── Enums ───────────────────────────────
+
+enum FuelType {
+  DIESEL
+  PETROL
+  CNG
+  ELECTRIC
+}
+
+enum PaymentStatus {
+  PAID
+  PARTIAL
+  UNPAID
+}
+
+enum ApprovalState {
+  NOT_REQUIRED
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum Gender {
+  MALE
+  FEMALE
+  OTHER
+}
+
+enum SalaryType {
+  MONTHLY
+  DAILY
+  TRIP_BASED
+  KM_BASED
+}
+
+enum PersonCategory {
+  DRIVER
+  EMPLOYEE
+  SUPERVISOR
+}
+
+enum AttendanceKind {
+  VEHICLE
+  DRIVER
+  EMPLOYEE
+  SUPERVISOR
+}
+
+enum TripStatus {
+  SCHEDULED
+  STARTED
+  ENDED
+  NOT_OPERATED
+  CANCELLED
+}
+
+enum TripType {
+  PICKUP
+  DROP
+}
+
+enum FuelSource {
+  STATION
+  BOWSER
+  FUEL_CARD
+}
+
+enum EntryMode {
+  MANUAL
+  AUTO
+}
+
+enum LedgerType {
+  CREDIT
+  DEBIT
+}
+
+enum ComponentCategory {
+  EARNING
+  DEDUCTION
+  EMPLOYER_CONTRIBUTION
+}
+
+enum ComponentMethod {
+  FIXED
+  FORMULA
+  ATTENDANCE_BASED
+  TRIP_KM_BASED
+  SLAB
+}
+
+enum DailyRateBasis {
+  DAYS_22
+  DAYS_26
+  ACTUAL_WORKING_DAYS
+}
+
+enum PayslipStatus {
+  DRAFT
+  GENERATED
+  PAID
+}
+
+enum LoanStatus {
+  ACTIVE
+  CLOSED
+  FORECLOSED
+}
+
+enum EmiStatus {
+  DUE
+  PAID
+  OVERDUE
+}
+
+enum TyreStatus {
+  IN_STOCK
+  DISTRIBUTED
+  IN_USE
+  AT_RETREAD
+  RETREADED
+  SCRAPPED
+}
+
+enum TyrePosition {
+  FL
+  FR
+  RLO
+  RLI
+  RRI
+  RRO
+  STEPNEY
+}
+
+enum TyreCondition {
+  GOOD
+  FAIR
+  POOR
+  CRITICAL
+}
+
+enum ScopeLevel {
+  BRANCH
+  ZONE
+  SITE
+  ROUTE
+}
+
+enum MaintenanceKind {
+  PREVENTIVE
+  CORRECTIVE
+  ACCIDENT
+}
+
+enum IncidentNature {
+  PREDICTIVE
+  BREAKDOWN
+  ACCIDENT
+}
+
+enum Severity {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+enum JobCardSource {
+  PM
+  BREAKDOWN
+  MANUAL
+}
+
+enum JobCardStatus {
+  OPEN
+  IN_PROGRESS
+  COMPLETED
+  CLOSED
+}
+
+enum BatteryStatus {
+  IN_STOCK
+  INSTALLED
+  UNDER_SERVICE
+  REPLACED
+  SCRAPPED
+}
+
+enum GpsPaymentType {
+  MONTHLY
+  ONE_TIME
+}
+
+enum RagStatus {
+  GREEN
+  AMBER
+  RED
+}
+
+enum TicketClass {
+  FLEET_INCIDENT
+  SOFTWARE_ISSUE
+}
+
+enum TicketStatus {
+  OPEN
+  IN_PROGRESS
+  RESOLVED
+  CLOSED
+}
+
+enum FormEvent {
+  TRIP_START
+  TRIP_LIVE
+  TRIP_END
+  TRIP_COMPLETION
+  EXPENSE
+  FUEL
+}
+
+enum AlertGroup {
+  DOCUMENT_EXPIRY
+  TYRE
+  LOAN_EMI
+  MAINTENANCE
+  BATTERY
+  VEHICLE_AGE
+  ATTENDANCE
+  BIRTHDAY
+  TASKS
+}
+
+enum NotifyChannel {
+  IN_APP
+  SMS
+  EMAIL
+  WHATSAPP
+}
+
+enum DeliveryStatus {
+  QUEUED
+  SENT
+  FAILED
+}
+
+// ─────────────────────────── Tenant & lookups ───────────────────────────
+
+model Company {
+  id        String   @id @default(cuid())
+  name      String
+  legalName String?
+  gstin     String?
+  pan       String?
+  address   String?
+  phone     String?
+  email     String?
+  logoKey   String?
+  timezone  String   @default("Asia/Kolkata")
+  currency  String   @default("INR")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+/// Admin-editable dropdown values (vehicle types, brands, designations, departments…)
+model MasterValue {
+  id          String    @id @default(cuid())
+  companyId   String
+  group       String // e.g. VEHICLE_TYPE, BRAND, DESIGNATION, DEPARTMENT, SHIFT
+  value       String
+  sortOrder   Int       @default(0)
+  isActive    Boolean   @default(true)
+  createdById String?
+  updatedById String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  deletedAt   DateTime?
+
+  @@unique([companyId, group, value])
+}
+
+/// Per-company running counters for human IDs (DRV-0001, JC-2026-0001, TKT-…)
+model Sequence {
+  id        String @id @default(cuid())
+  companyId String
+  key       String
+  next      Int    @default(1)
+
+  @@unique([companyId, key])
+}
+
+// ─────────────────────────── Users, roles, scoping ───────────────────────────
+
+model Role {
+  id          String           @id @default(cuid())
+  companyId   String
+  name        String
+  description String?
+  isSystem    Boolean          @default(false) // Admin, Manager, Accountant, Supervisor
+  allSites    Boolean          @default(false) // data scope bypass
+  permissions RolePermission[]
+  users       User[]
+  createdById String?
+  updatedById String?
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+  deletedAt   DateTime?
+
+  @@unique([companyId, name])
+}
+
+/// One row per (role, module/page key) — module keys live in packages/shared
+model RolePermission {
+  id         String  @id @default(cuid())
+  roleId     String
+  role       Role    @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  module     String // e.g. "vehicles", "fuel.entries", "payroll.run"
+  canView    Boolean @default(false)
+  canAdd     Boolean @default(false)
+  canEdit    Boolean @default(false)
+  canDelete  Boolean @default(false)
+  canExport  Boolean @default(false)
+  canApprove Boolean @default(false)
+
+  @@unique([roleId, module])
+}
+
+model User {
+  id            String             @id @default(cuid())
+  companyId     String
+  name          String
+  email         String
+  phone         String?
+  dob           DateTime?          @db.Date
+  passwordHash  String
+  roleId        String
+  role          Role               @relation(fields: [roleId], references: [id])
+  isActive      Boolean            @default(true)
+  inactiveDate  DateTime?          @db.Date
+  lastLoginAt   DateTime?
+  tokenVersion  Int                @default(0) // bump to revoke refresh tokens
+  scopes        UserScope[]
+  supervisor    Supervisor?
+  tableSettings UserTableSetting[]
+  notifications Notification[]
+  createdById   String?
+  updatedById   String?
+  createdAt     DateTime           @default(now())
+  updatedAt     DateTime           @updatedAt
+  deletedAt     DateTime?
+
+  @@unique([companyId, email])
+}
+
+/// Data scoping: a user sees records of these branches/sites only (unless role.allSites)
+model UserScope {
+  id       String  @id @default(cuid())
+  userId   String
+  user     User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  branchId String?
+  branch   Branch? @relation(fields: [branchId], references: [id])
+  siteId   String?
+  site     Site?   @relation(fields: [siteId], references: [id])
+
+  @@index([userId])
+}
+
+/// "Table Settings" — remembered visible columns / page size per user per list
+model UserTableSetting {
+  id       String @id @default(cuid())
+  userId   String
+  user     User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tableKey String
+  settings Json
+
+  @@unique([userId, tableKey])
+}
+
+// ─────────────────── Org hierarchy: Branch → Zone → Site → Route ───────────────────
+
+model Branch {
+  id             String      @id @default(cuid())
+  companyId      String
+  code           String?
+  // Step 1 – Office
+  officeType     String? // Head Office / Branch / Garage / Yard
+  name           String
+  officeNo       String?
+  floors         Int?
+  rooms          Int?
+  sqFt           Int?
+  address        String?
+  country        String?     @default("India")
+  state          String?
+  city           String?
+  pincode        String?
+  // Step 2 – Owner
+  ownerName      String?
+  ownerMobile    String?
+  ownerEmail     String?
+  ownerAddress   String?
+  ownerAadhaar   String?
+  ownerPan       String?
+  ownerGst       String?
+  // Rent agreement
+  rentType       String? // Owned / Rented / Lease
+  rentStart      DateTime?   @db.Date
+  rentEnd        DateTime?   @db.Date
+  monthlyRent    Decimal?    @db.Decimal(14, 2)
+  // Bank (owner's, for rent payment)
+  bankName       String?
+  bankAccountNo  String?
+  bankIfsc       String?
+  bankHolder     String?
+  isActive       Boolean     @default(true)
+  inactiveDate   DateTime?   @db.Date
+  inactiveReason String?
+  zones          Zone[]
+  employees      Employee[]
+  scopes         UserScope[]
+  createdById    String?
+  updatedById    String?
+  createdAt      DateTime    @default(now())
+  updatedAt      DateTime    @updatedAt
+  deletedAt      DateTime?
+
+  @@index([companyId])
+}
+
+model Zone {
+  id              String    @id @default(cuid())
+  companyId       String
+  code            String // Zone ID shown in list
+  name            String
+  city            String?
+  radiusKm        Decimal?  @db.Decimal(8, 2)
+  branchId        String?
+  branch          Branch?   @relation(fields: [branchId], references: [id])
+  clientId        String? // "Brand (client)"
+  client          Client?   @relation(fields: [clientId], references: [id])
+  targetMarginPct Decimal?  @db.Decimal(5, 2) // 7/9/10/12/15 % used by budget
+  isActive        Boolean   @default(true)
+  sites           Site[]
+  createdById     String?
+  updatedById     String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  deletedAt       DateTime?
+
+  @@unique([companyId, code])
+}
+
+model Site {
+  id             String   @id @default(cuid())
+  companyId      String
+  name           String
+  code           String
+  address        String?
+  lat            Decimal? @db.Decimal(10, 7)
+  lng            Decimal? @db.Decimal(10, 7)
+  geofenceMeters Int?     @default(300)
+  zoneId         String?
+  zone           Zone?    @relation(fields: [zoneId], references: [id])
+  isActive       Boolean  @default(true)
+
+  routes               Route[]
+  vehicles             Vehicle[]
+  drivers              Driver[]
+  supervisors          SupervisorSite[]
+  trips                Trip[]
+  routeTemplates       RouteTemplate[]
+  fuelEntries          FuelEntry[]
+  fuelStations         FuelStationSite[]
+  adblueDistributions  AdBlueDistribution[]
+  adblueEntries        AdBlueEntry[]
+  adblueReturns        AdBlueReturn[]
+  expenses             Expense[]
+  loans                Loan[]
+  contracts            Contract[]
+  scopes               UserScope[]
+  batteries            Battery[]
+  budgetRows           BudgetRow[]
+  workflows            ApprovalWorkflow[]
+  supervisorAttendance Attendance[]         @relation("AttendanceSite")
+
+  createdById String?
+  updatedById String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  deletedAt   DateTime?
+
+  @@unique([companyId, code])
+}
+
+model Route {
+  id               String    @id @default(cuid())
+  companyId        String
+  siteId           String
+  site             Site      @relation(fields: [siteId], references: [id])
+  code             String
+  name             String
+  effectiveDate    DateTime? @db.Date
+  dropPlace        String?
+  shiftCode        String? // GN, S1, S2, NIGHT … (MasterValue SHIFT)
+  rotation         String? // e.g. "Mon-Sat", "Alternate weeks"
+  freezeKm         Decimal?  @db.Decimal(10, 2) // contracted KM per trip
+  defaultVehicleId String?
+  defaultVehicle   Vehicle?  @relation("RouteDefaultVehicle", fields: [defaultVehicleId], references: [id])
+  defaultDriverId  String?
+  defaultDriver    Driver?   @relation("RouteDefaultDriver", fields: [defaultDriverId], references: [id])
+  isActive         Boolean   @default(true)
+
+  pickupPoints RoutePickupPoint[]
+  trips        Trip[]
+  templates    RouteTemplate[]
+  contracts    ContractRoute[]
+  tickets      Ticket[]
+  budgetRows   BudgetRow[]
+  vehicles     Vehicle[]          @relation("VehicleRoute")
+
+  createdById String?
+  updatedById String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  deletedAt   DateTime?
+
+  @@unique([companyId, code])
+  @@index([siteId])
+}
+
+model RoutePickupPoint {
+  id         String   @id @default(cuid())
+  routeId    String
+  route      Route    @relation(fields: [routeId], references: [id], onDelete: Cascade)
+  seq        Int
+  name       String
+  lat        Decimal? @db.Decimal(10, 7)
+  lng        Decimal? @db.Decimal(10, 7)
+  pickupTime String? // "06:45"
+
+  @@index([routeId, seq])
+}
+
+// ─────────────────────────── Clients & contracts ───────────────────────────
+
+model Client {
+  id          String     @id @default(cuid())
+  companyId   String
+  name        String
+  gstin       String?
+  contactName String?
+  phone       String?
+  email       String?
+  address     String?
+  isActive    Boolean    @default(true)
+  zones       Zone[]
+  contracts   Contract[]
+  createdById String?
+  updatedById String?
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+  deletedAt   DateTime?
+
+  @@index([companyId])
+}
+
+model Contract {
+  id              String            @id @default(cuid())
+  companyId       String
+  contractNo      String
+  clientId        String
+  client          Client            @relation(fields: [clientId], references: [id])
+  siteId          String?
+  site            Site?             @relation(fields: [siteId], references: [id])
+  fuelModel       String // CLIENT_PAID | INCLUDED | FUEL_REVISION
+  baseFuelRate    Decimal?          @db.Decimal(8, 2) // for fuel revision clause
+  baseMonthlyRent Decimal           @db.Decimal(14, 2)
+  kmLimit         Decimal?          @db.Decimal(10, 2) // per month
+  extraKmRate     Decimal?          @db.Decimal(8, 2)
+  hourLimit       Decimal?          @db.Decimal(8, 2)
+  extraHourRate   Decimal?          @db.Decimal(8, 2)
+  validFrom       DateTime          @db.Date
+  validTo         DateTime?         @db.Date
+  status          String            @default("ACTIVE") // DRAFT | ACTIVE | EXPIRED | TERMINATED
+  remarks         String?
+  vehicles        ContractVehicle[]
+  routes          ContractRoute[]
+  createdById     String?
+  updatedById     String?
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
+  deletedAt       DateTime?
+
+  @@unique([companyId, contractNo])
+}
+
+model ContractVehicle {
+  id          String   @id @default(cuid())
+  contractId  String
+  contract    Contract @relation(fields: [contractId], references: [id], onDelete: Cascade)
+  vehicleId   String
+  vehicle     Vehicle  @relation(fields: [vehicleId], references: [id])
+  monthlyRent Decimal? @db.Decimal(14, 2) // per-vehicle override
+
+  @@unique([contractId, vehicleId])
+}
+
+model ContractRoute {
+  id         String   @id @default(cuid())
+  contractId String
+  contract   Contract @relation(fields: [contractId], references: [id], onDelete: Cascade)
+  routeId    String
+  route      Route    @relation(fields: [routeId], references: [id])
+
+  @@unique([contractId, routeId])
+}
+
+/// Company bank accounts ("Manage Bank") — also the cash/bank books for Day Book
+model BankAccount {
+  id             String         @id @default(cuid())
+  companyId      String
+  bankName       String
+  accountName    String?
+  accountNo      String
+  ifsc           String?
+  branchName     String?
+  isCash         Boolean        @default(false) // cash-in-hand book
+  openingBalance Decimal        @default(0) @db.Decimal(14, 2)
+  openingDate    DateTime?      @db.Date
+  isActive       Boolean        @default(true)
+  dayBookEntries DayBookEntry[]
+  createdById    String?
+  updatedById    String?
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+  deletedAt      DateTime?
+
+  @@index([companyId])
+}
+
+// ─────────────────────────────── Vehicles ───────────────────────────────
+
+model Vehicle {
+  id                    String    @id @default(cuid())
+  companyId             String
+  regNo                 String // stored normalised "TN87J4497", displayed "TN 87 J 4497"
+  enrolledDate          DateTime  @default(now()) @db.Date
+  siteId                String?
+  site                  Site?     @relation(fields: [siteId], references: [id])
+  routeId               String?
+  route                 Route?    @relation("VehicleRoute", fields: [routeId], references: [id])
+  // Step 1 – vehicle details
+  registrationDate      DateTime? @db.Date
+  vehicleType           String // Bus, Mini Bus, Tempo Traveller, Car, Bowser …
+  fuelType              FuelType
+  ownershipType         String? // Owned / Attached / Leased
+  operationType         String? // Staff / College / Tourist
+  brand                 String?
+  model                 String?
+  engineNo              String?
+  isAc                  Boolean   @default(false)
+  chassisNo             String?
+  emissionNorms         String? // BS-IV / BS-VI
+  manufacturedYear      Int?
+  bodyType              String?
+  rtoName               String?
+  cylinders             Int?
+  colour                String?
+  noc                   String?
+  seatCapacity          Int?
+  totalSeater           Int?
+  totalSleeper          Int?
+  ownerCount            Int?
+  tankCapacity          Decimal?  @db.Decimal(8, 2)
+  noOfWheels            Int?
+  noOfStepney           Int?
+  targetMileage         Decimal?  @db.Decimal(6, 2) // km/L
+  mileageFactor         Decimal?  @db.Decimal(6, 3)
+  vehicleLengthFt       Decimal?  @db.Decimal(6, 2)
+  ownerName             String?
+  ownerFatherName       String?
+  ownerPresentAddress   String?
+  ownerPermanentAddress String?
+  insuranceCompany      String?
+  insurancePolicyNo     String?
+  insuranceIssued       DateTime? @db.Date
+  insuranceExpiry       DateTime? @db.Date
+  isFinanced            Boolean   @default(false)
+  financierName         String?
+  // Step 2 – permits & documents
+  roadTaxPaid           DateTime? @db.Date
+  roadTaxExpiry         DateTime? @db.Date
+  fitnessIssued         DateTime? @db.Date
+  fitnessExpiry         DateTime? @db.Date
+  permitNo              String?
+  permitExpiry          DateTime? @db.Date
+  pollutionCertNo       String?
+  pollutionIssued       DateTime? @db.Date
+  pollutionExpiry       DateTime? @db.Date
+  nationalPermitNo      String?
+  nationalPermitExpiry  DateTime? @db.Date
+  permitIssuedBy        String?
+  aitpDate              DateTime? @db.Date
+  authorizationExpiry   DateTime? @db.Date
+  greenTaxExpiry        DateTime? @db.Date
+  tempPermitExpiry      DateTime? @db.Date
+  borderTaxExpiry       DateTime? @db.Date
+  lastParivahanSync     DateTime?
+  currentOdometer       Decimal?  @db.Decimal(12, 1)
+  isActive              Boolean   @default(true)
+  inactiveDate          DateTime? @db.Date
+  inactiveReason        String?
+
+  permits          VehiclePermit[]
+  challans         TrafficChallan[]
+  attendance       Attendance[]
+  assignedTrips    Trip[]            @relation("TripAssignedVehicle")
+  operatedTrips    Trip[]            @relation("TripOperatedVehicle")
+  routeDefaults    Route[]           @relation("RouteDefaultVehicle")
+  templateDefaults RouteTemplate[]
+  fuelEntries      FuelEntry[]
+  bowser           Bowser?
+  fuelCardTxns     FuelCardTxn[]
+  adblueEntries    AdBlueEntry[]
+  expenses         Expense[]
+  loans            Loan[]
+  tyreAllocations  TyreAllocation[]
+  tyreInspections  TyreInspection[]
+  tyreRetreads     TyreRetread[]
+  tyreScraps       TyreScrap[]
+  maintenanceBills MaintenanceBill[]
+  pmRules          PmRule[]
+  incidents        Incident[]
+  jobCards         JobCard[]
+  warranties       Warranty[]
+  batteries        Battery[]
+  batteryServices  BatteryService[]
+  gpsDevices       GpsDevice[]
+  gpsPositions     GpsPosition[]
+  contractVehicles ContractVehicle[]
+  budgetRows       BudgetRow[]
+  tickets          Ticket[]
+
+  createdById String?
+  updatedById String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  deletedAt   DateTime?
+
+  @@unique([companyId, regNo])
+  @@index([companyId, isActive])
+  @@index([siteId])
+}
+
+/// "Add Permit" — repeatable other permits; files via Attachment(entityType="VehiclePermit")
+model VehiclePermit {
+  id         String    @id @default(cuid())
+  vehicleId  String
+  vehicle    Vehicle   @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+  name       String
+  number     String?
+  issuedDate DateTime? @db.Date
+  expiryDate DateTime? @db.Date
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+}
+
+model TrafficChallan {
+  id            String    @id @default(cuid())
+  companyId     String
+  challanNo     String
+  vehicleId     String?
+  vehicle       Vehicle?  @relation(fields: [vehicleId], references: [id])
+  vehicleRegNo  String // kept even if vehicle not in fleet master
+  challanDate   DateTime
+  violator      String?
+  dlOrRc        String?
+  status        String // PENDING | PAID | IN_COURT | DISPOSED
+  amount        Decimal   @db.Decimal(12, 2)
+  paymentSource String?
+  offence       String?
+  location      String?
+  source        EntryMode @default(MANUAL) // AUTO = synced via e-challan adapter
+  rawPayload    Json?
+  createdById   String?
+  updatedById   String?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  deletedAt     DateTime?
+
+  @@unique([companyId, challanNo])
+}
+
+// ─────────────────────────────── People ───────────────────────────────
+
+model Driver {
+  id                 String      @id @default(cuid())
+  companyId          String
+  uniqueId           String // system ID e.g. TF-DRV-0001
+  driverCode         String // "Driver ID" (auto or manual)
+  profilePhotoKey    String?
+  fullName           String
+  fatherOrMotherName String?
+  gender             Gender
+  mobile             String
+  altMobile          String?
+  dateOfJoining      DateTime?   @db.Date
+  dob                DateTime?   @db.Date
+  email              String?
+  bloodGroup         String?
+  permanentAddress   String?
+  permanentPin       String?
+  temporaryAddress   String?
+  temporaryPin       String?
+  location           String?
+  siteId             String?
+  site               Site?       @relation(fields: [siteId], references: [id])
+  // Licence
+  licenseNo          String?
+  licenseRtoCode     String?
+  licenseRtoName     String?
+  licenseState       String?
+  licenseTrIssue     DateTime?   @db.Date
+  licenseTrExpiry    DateTime?   @db.Date
+  licenseNtIssue     DateTime?   @db.Date
+  licenseNtExpiry    DateTime?   @db.Date
+  badgeNo            String?
+  badgeIssued        DateTime?   @db.Date
+  badgeExpiry        DateTime?   @db.Date
+  pvcExpiry          DateTime?   @db.Date // Police verification
+  bgvExpiry          DateTime?   @db.Date // Background verification
+  medicalExpiry      DateTime?   @db.Date
+  aadhaarNo          String?
+  // Pay
+  salaryType         SalaryType?
+  salary             Decimal?    @db.Decimal(12, 2)
+  esiNo              String?
+  epfUan             String?
+  // Bank
+  bankName           String?
+  bankAccountNo      String?
+  bankIfsc           String?
+  bankHolder         String?
+  autoRenew          Boolean     @default(false)
+  isVerified         Boolean     @default(false) // Sarathi auto-verify
+  lastVerifiedAt     DateTime?
+  isActive           Boolean     @default(true)
+  inactiveDate       DateTime?   @db.Date
+  inactiveReason     String?
+
+  references        DriverReference[]
+  attendance        Attendance[]
+  assignedTrips     Trip[]             @relation("TripAssignedDriver")
+  operatedTrips     Trip[]             @relation("TripOperatedDriver")
+  routeDefaults     Route[]            @relation("RouteDefaultDriver")
+  routeTemplates    RouteTemplate[]
+  fuelEntries       FuelEntry[]
+  adblueEntries     AdBlueEntry[]
+  expenses          Expense[]
+  advances          EmployeeAdvance[]
+  salaryAssignments SalaryAssignment[]
+  payslips          Payslip[]
+  batteries         Battery[]
+  tickets           Ticket[]
+
+  createdById String?
+  updatedById String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  deletedAt   DateTime?
+
+  @@unique([companyId, uniqueId])
+  @@unique([companyId, driverCode])
+  @@index([companyId, isActive])
+}
+
+model DriverReference {
+  id       String  @id @default(cuid())
+  driverId String
+  driver   Driver  @relation(fields: [driverId], references: [id], onDelete: Cascade)
+  name     String
+  relation String?
+  mobile   String?
+  address  String?
+}
+
+/// Helpers / cleaners / attenders
+model SupportStaff {
+  id           String    @id @default(cuid())
+  companyId    String
+  name         String
+  jobRole      String
+  address      String?
+  contact      String?
+  siteId       String?
+  isActive     Boolean   @default(true)
+  inactiveDate DateTime? @db.Date
+  createdById  String?
+  updatedById  String?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  deletedAt    DateTime?
+
+  @@index([companyId])
+}
+
+model Employee {
+  id               String      @id @default(cuid())
+  companyId        String
+  uniqueId         String
+  employeeCode     String
+  // Personal
+  name             String
+  dob              DateTime    @db.Date
+  phone            String
+  secondaryMobile  String?
+  email            String?
+  gender           Gender
+  qualification    String?
+  degree           String?
+  emergencyContact String?
+  spouseName       String?
+  fatherName       String?
+  motherName       String?
+  bloodGroup       String?
+  address          String?
+  country          String?     @default("India")
+  state            String?
+  city             String?
+  aadhaarNo        String?
+  // Employment
+  dateOfJoining    DateTime?   @db.Date
+  branchId         String?
+  branch           Branch?     @relation(fields: [branchId], references: [id])
+  department       String?
+  designation      String?
+  category         String? // Permanent / Contract / Trainee
+  salaryType       SalaryType?
+  // Financial
+  salary           Decimal?    @db.Decimal(12, 2)
+  bankName         String?
+  bankAccountNo    String?
+  bankIfsc         String?
+  pfNo             String?
+  esiNo            String?
+  isActive         Boolean     @default(true)
+  inactiveDate     DateTime?   @db.Date
+  relievedDate     DateTime?   @db.Date
+  inactiveReason   String? // "Summary" on inactive list
+
+  attendance        Attendance[]
+  advances          EmployeeAdvance[]
+  salaryAssignments SalaryAssignment[]
+  payslips          Payslip[]
+
+  createdById String?
+  updatedById String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  deletedAt   DateTime?
+
+  @@unique([companyId, uniqueId])
+  @@unique([companyId, employeeCode])
+}
+
+model Supervisor {
+  id                String             @id @default(cuid())
+  companyId         String
+  userId            String             @unique // login account (role = Supervisor)
+  user              User               @relation(fields: [userId], references: [id])
+  name              String
+  email             String
+  phone             String
+  dob               DateTime?          @db.Date
+  rangeMeters       Int                @default(200) // geofence radius for check-in
+  address           String?
+  bloodGroup        String?
+  emergencyContacts Json? // [{name, relation, phone}] x3
+  isActive          Boolean            @default(true)
+  inactiveDate      DateTime?          @db.Date
+  sites             SupervisorSite[]
+  attendance        Attendance[]
+  salaryAssignments SalaryAssignment[]
+  payslips          Payslip[]
+  createdById       String?
+  updatedById       String?
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
+  deletedAt         DateTime?
+
+  @@index([companyId])
+}
+
+model SupervisorSite {
+  supervisorId String
+  supervisor   Supervisor @relation(fields: [supervisorId], references: [id], onDelete: Cascade)
+  siteId       String
+  site         Site       @relation(fields: [siteId], references: [id])
+
+  @@id([supervisorId, siteId])
+}
+
+/// One row per subject per day. "No Entry" = no row.
+/// Vehicle codes: OPERATED, MECHANIC_SHED, BREAKDOWN, HALT, OTHERS, BLOCKED, DOCUMENT_ISSUE, NOT_INSPECTED
+/// Person codes:  P, A, HD, PL, WO, H, NJ (not joined / relieved)
+model Attendance {
+  id              String         @id @default(cuid())
+  companyId       String
+  kind            AttendanceKind
+  date            DateTime       @db.Date
+  code            String
+  remarks         String?
+  vehicleId       String?
+  vehicle         Vehicle?       @relation(fields: [vehicleId], references: [id])
+  driverId        String?
+  driver          Driver?        @relation(fields: [driverId], references: [id])
+  employeeId      String?
+  employee        Employee?      @relation(fields: [employeeId], references: [id])
+  supervisorId    String?
+  supervisor      Supervisor?    @relation(fields: [supervisorId], references: [id])
+  // Geo-fenced check-in/out (supervisors, drivers via mobile)
+  siteId          String?
+  site            Site?          @relation("AttendanceSite", fields: [siteId], references: [id])
+  checkInAt       DateTime?
+  checkInLat      Decimal?       @db.Decimal(10, 7)
+  checkInLng      Decimal?       @db.Decimal(10, 7)
+  checkInAddress  String?
+  checkOutAt      DateTime?
+  checkOutLat     Decimal?       @db.Decimal(10, 7)
+  checkOutLng     Decimal?       @db.Decimal(10, 7)
+  checkOutAddress String?
+  source          EntryMode      @default(MANUAL)
+  createdById     String?
+  updatedById     String?
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+  deletedAt       DateTime?
+
+  @@unique([vehicleId, date])
+  @@unique([driverId, date])
+  @@unique([employeeId, date])
+  @@unique([supervisorId, date])
+  @@index([companyId, kind, date])
+}
+
+// ─────────────────────────────── Trips ───────────────────────────────
+
+/// Master Trip Sheet — reusable trip definition used by Schedule Trip
+model RouteTemplate {
+  id            String    @id @default(cuid())
+  companyId     String
+  name          String
+  siteId        String
+  site          Site      @relation(fields: [siteId], references: [id])
+  routeId       String
+  route         Route     @relation(fields: [routeId], references: [id])
+  tripType      TripType
+  shiftCode     String?
+  startTime     String // "06:30"
+  endTime       String // "08:15"
+  freezeKm      Decimal?  @db.Decimal(10, 2)
+  startingPoint String?
+  endingPoint   String?
+  vehicleId     String?
+  vehicle       Vehicle?  @relation(fields: [vehicleId], references: [id])
+  driverId      String?
+  driver        Driver?   @relation(fields: [driverId], references: [id])
+  // Recurrence for "Schedule Template"
+  recurrence    Json? // {days:[1..7], from, to, skipHolidays}
+  isActive      Boolean   @default(true)
+  trips         Trip[]
+  createdById   String?
+  updatedById   String?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  deletedAt     DateTime?
+
+  @@index([companyId, siteId])
+}
+
+model Trip {
+  id                String         @id @default(cuid())
+  companyId         String
+  tripNo            String // TRP-20261204-0001
+  tripDate          DateTime       @db.Date
+  siteId            String
+  site              Site           @relation(fields: [siteId], references: [id])
+  routeId           String?
+  route             Route?         @relation(fields: [routeId], references: [id])
+  routeName         String? // snapshot
+  routeCode         String? // snapshot
+  templateId        String?
+  template          RouteTemplate? @relation(fields: [templateId], references: [id])
+  assignedVehicleId String?
+  assignedVehicle   Vehicle?       @relation("TripAssignedVehicle", fields: [assignedVehicleId], references: [id])
+  operatedVehicleId String?
+  operatedVehicle   Vehicle?       @relation("TripOperatedVehicle", fields: [operatedVehicleId], references: [id])
+  assignedDriverId  String?
+  assignedDriver    Driver?        @relation("TripAssignedDriver", fields: [assignedDriverId], references: [id])
+  operatedDriverId  String?
+  operatedDriver    Driver?        @relation("TripOperatedDriver", fields: [operatedDriverId], references: [id])
+  scheduledStart    DateTime
+  scheduledEnd      DateTime?
+  actualStart       DateTime?
+  actualEnd         DateTime?
+  status            TripStatus     @default(SCHEDULED)
+  shiftCode         String? // GN, S1, S2 …
+  department        String? // for "Site & Department trip volume"
+  tripType          TripType
+  freezeKm          Decimal?       @db.Decimal(10, 2)
+  billingKm         Decimal?       @db.Decimal(10, 2)
+  startOdometer     Decimal?       @db.Decimal(12, 1)
+  endOdometer       Decimal?       @db.Decimal(12, 1)
+  odometerKm        Decimal?       @db.Decimal(10, 2) // end - start
+  gpsKm             Decimal?       @db.Decimal(10, 2) // map-matched
+  startingPoint     String?
+  endingPoint       String?
+  tollsCrossed      Int            @default(0)
+  tollAmount        Decimal?       @db.Decimal(10, 2)
+  isEscortTrip      Boolean        @default(false)
+  approvalState     ApprovalState  @default(NOT_REQUIRED)
+  remarks           String?
+  createdById       String?
+  updatedById       String?
+  createdAt         DateTime       @default(now())
+  updatedAt         DateTime       @updatedAt
+  deletedAt         DateTime?
+
+  @@unique([companyId, tripNo])
+  @@index([companyId, tripDate])
+  @@index([siteId, tripDate])
+  @@index([operatedVehicleId, tripDate])
+  @@index([operatedDriverId, tripDate])
+}
+
+// ─────────────────────────────── Fuel ───────────────────────────────
+
+model FuelStation {
+  id            String            @id @default(cuid())
+  companyId     String
+  name          String
+  supplierName  String? // BPCL / Indian Oil / HPCL / Private
+  address       String?
+  contact       String?
+  isActive      Boolean           @default(true)
+  sites         FuelStationSite[]
+  fuelEntries   FuelEntry[]
+  bowserEntries BowserEntry[]
+  createdById   String?
+  updatedById   String?
+  createdAt     DateTime          @default(now())
+  updatedAt     DateTime          @updatedAt
+  deletedAt     DateTime?
+
+  @@index([companyId])
+}
+
+model FuelStationSite {
+  stationId String
+  station   FuelStation @relation(fields: [stationId], references: [id], onDelete: Cascade)
+  siteId    String
+  site      Site        @relation(fields: [siteId], references: [id])
+
+  @@id([stationId, siteId])
+}
+
+/// A fuel tanker; its stock = Σ BowserEntry.qty − Σ FuelEntry.qty (source = BOWSER)
+model Bowser {
+  id          String        @id @default(cuid())
+  companyId   String
+  name        String        @default("Bowser")
+  vehicleId   String        @unique
+  vehicle     Vehicle       @relation(fields: [vehicleId], references: [id])
+  capacityL   Decimal       @db.Decimal(10, 2)
+  isActive    Boolean       @default(true)
+  fuelType    FuelType      @default(DIESEL)
+  entries     BowserEntry[]
+  dispenses   FuelEntry[]
+  createdById String?
+  updatedById String?
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+  deletedAt   DateTime?
+}
+
+/// Fuel Entry (To Bowser) — stock in
+model BowserEntry {
+  id            String        @id @default(cuid())
+  companyId     String
+  entryDate     DateTime
+  bowserId      String
+  bowser        Bowser        @relation(fields: [bowserId], references: [id])
+  stationId     String?
+  station       FuelStation?  @relation(fields: [stationId], references: [id])
+  fuelType      FuelType
+  qty           Decimal       @db.Decimal(10, 2)
+  rate          Decimal       @db.Decimal(8, 2)
+  cost          Decimal       @db.Decimal(14, 2)
+  paidAmount    Decimal       @default(0) @db.Decimal(14, 2)
+  paymentStatus PaymentStatus @default(UNPAID)
+  invoiceNo     String?
+  createdById   String?
+  updatedById   String?
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+  deletedAt     DateTime?
+
+  @@index([companyId, entryDate])
+}
+
+/// Fuel Entry (To Vehicle)
+model FuelEntry {
+  id            String        @id @default(cuid())
+  companyId     String
+  entryDate     DateTime
+  source        FuelSource
+  entryMode     EntryMode     @default(MANUAL)
+  stationId     String?
+  station       FuelStation?  @relation(fields: [stationId], references: [id])
+  bowserId      String?
+  bowser        Bowser?       @relation(fields: [bowserId], references: [id])
+  fuelCardTxnId String?       @unique
+  fuelCardTxn   FuelCardTxn?  @relation(fields: [fuelCardTxnId], references: [id])
+  vehicleId     String
+  vehicle       Vehicle       @relation(fields: [vehicleId], references: [id])
+  driverId      String?
+  driver        Driver?       @relation(fields: [driverId], references: [id])
+  siteId        String?
+  site          Site?         @relation(fields: [siteId], references: [id])
+  fuelType      FuelType
+  odometer      Decimal?      @db.Decimal(12, 1)
+  prevOdometer  Decimal?      @db.Decimal(12, 1) // auto-filled from previous fill
+  kmSinceLast   Decimal?      @db.Decimal(10, 2)
+  qty           Decimal       @db.Decimal(10, 2) // litres (kWh for EV, kg for CNG)
+  rate          Decimal       @db.Decimal(8, 2)
+  cost          Decimal       @db.Decimal(14, 2)
+  mileage       Decimal?      @db.Decimal(6, 2) // km/L, auto-calc
+  isFullTank    Boolean       @default(true)
+  paidAmount    Decimal       @default(0) @db.Decimal(14, 2)
+  paymentStatus PaymentStatus @default(UNPAID)
+  billNo        String?
+  approvalState ApprovalState @default(NOT_REQUIRED)
+  remarks       String?
+  createdById   String?
+  updatedById   String?
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+  deletedAt     DateTime?
+
+  @@index([companyId, entryDate])
+  @@index([vehicleId, entryDate])
+}
+
+/// BPCL / other fuel card transactions (CSV import now, adapter later)
+model FuelCardTxn {
+  id            String     @id @default(cuid())
+  companyId     String
+  provider      String     @default("BPCL")
+  txnId         String
+  txnDate       DateTime
+  product       String
+  qty           Decimal    @db.Decimal(10, 2)
+  rate          Decimal    @db.Decimal(8, 2)
+  amount        Decimal    @db.Decimal(14, 2)
+  vehicleId     String?
+  vehicle       Vehicle?   @relation(fields: [vehicleId], references: [id])
+  vehicleRegNo  String?
+  stationName   String?
+  location      String?
+  wallet        String?
+  walletBalance Decimal?   @db.Decimal(14, 2)
+  fuelEntry     FuelEntry?
+  rawPayload    Json?
+  createdById   String?
+  createdAt     DateTime   @default(now())
+  updatedAt     DateTime   @updatedAt
+  deletedAt     DateTime?
+
+  @@unique([companyId, provider, txnId])
+}
+
+// ─────────────────────────────── AdBlue ───────────────────────────────
+
+model AdBluePurchase {
+  id           String    @id @default(cuid())
+  companyId    String
+  purchaseDate DateTime  @db.Date
+  purchaseFrom String
+  maker        String
+  invoiceNo    String?
+  litres       Decimal   @db.Decimal(10, 2)
+  containers   Int?
+  amount       Decimal?  @db.Decimal(14, 2)
+  status       String    @default("RECEIVED")
+  createdById  String?
+  updatedById  String?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  deletedAt    DateTime?
+
+  @@index([companyId])
+}
+
+model AdBlueDistribution {
+  id          String    @id @default(cuid())
+  companyId   String
+  siteId      String
+  site        Site      @relation(fields: [siteId], references: [id])
+  distDate    DateTime  @db.Date
+  maker       String
+  containers  Int
+  litres      Decimal   @db.Decimal(10, 2)
+  handoverBy  String?
+  createdById String?
+  updatedById String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  deletedAt   DateTime?
+
+  @@index([companyId])
+}
+
+model AdBlueEntry {
+  id          String    @id @default(cuid())
+  companyId   String
+  entryDate   DateTime  @db.Date
+  siteId      String?
+  site        Site?     @relation(fields: [siteId], references: [id])
+  vehicleId   String
+  vehicle     Vehicle   @relation(fields: [vehicleId], references: [id])
+  driverId    String?
+  driver      Driver?   @relation(fields: [driverId], references: [id])
+  odometer    Decimal?  @db.Decimal(12, 1)
+  litres      Decimal   @db.Decimal(10, 2)
+  refillDate  DateTime? @db.Date
+  kmSinceLast Decimal?  @db.Decimal(10, 2) // auto
+  createdById String?
+  updatedById String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  deletedAt   DateTime?
+
+  @@index([vehicleId, entryDate])
+}
+
+model AdBlueReturn {
+  id          String    @id @default(cuid())
+  companyId   String
+  siteId      String
+  site        Site      @relation(fields: [siteId], references: [id])
+  returnDate  DateTime  @db.Date
+  maker       String
+  containers  Int
+  litres      Decimal   @db.Decimal(10, 2)
+  returnBy    String?
+  returnTo    String?
+  amount      Decimal?  @db.Decimal(14, 2)
+  createdById String?
+  updatedById String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  deletedAt   DateTime?
+
+  @@index([companyId])
+}
+
+// ─────────────────────────────── Payroll ───────────────────────────────
+
+model PayrollComponent {
+  id          String                     @id @default(cuid())
+  companyId   String
+  name        String
+  code        String // BASIC, DA, HRA, BATA, TRIP_ALW, PF, ESI, ADV_REC …
+  category    ComponentCategory
+  method      ComponentMethod
+  amount      Decimal?                   @db.Decimal(12, 2) // FIXED amount / per-trip / per-km rate
+  formula     String? // e.g. "BASIC * 0.12" — evaluated by a safe expression parser
+  slabs       Json? // [{from, to, amount|pct}] for SLAB
+  sortOrder   Int                        @default(0)
+  isActive    Boolean                    @default(true)
+  templates   PayrollTemplateComponent[]
+  createdById String?
+  updatedById String?
+  createdAt   DateTime                   @default(now())
+  updatedAt   DateTime                   @updatedAt
+  deletedAt   DateTime?
+
+  @@unique([companyId, code])
+}
+
+model PayrollTemplate {
+  id             String                     @id @default(cuid())
+  companyId      String
+  name           String
+  forCategory    PersonCategory
+  dailyRateBasis DailyRateBasis             @default(DAYS_26)
+  cycleStartDay  Int                        @default(1) // payroll cycle window: 1 = calendar month, 26 = 26th–25th
+  holidayPaid    Boolean                    @default(true)
+  isActive       Boolean                    @default(true)
+  components     PayrollTemplateComponent[]
+  assignments    SalaryAssignment[]
+  payslips       Payslip[]
+  createdById    String?
+  updatedById    String?
+  createdAt      DateTime                   @default(now())
+  updatedAt      DateTime                   @updatedAt
+  deletedAt      DateTime?
+
+  @@unique([companyId, name])
+}
+
+model PayrollTemplateComponent {
+  templateId      String
+  template        PayrollTemplate  @relation(fields: [templateId], references: [id], onDelete: Cascade)
+  componentId     String
+  component       PayrollComponent @relation(fields: [componentId], references: [id])
+  amountOverride  Decimal?         @db.Decimal(12, 2)
+  formulaOverride String?
+
+  @@id([templateId, componentId])
+}
+
+/// "Assign Salary Template" — person ↔ template with their own base figures
+model SalaryAssignment {
+  id            String          @id @default(cuid())
+  companyId     String
+  category      PersonCategory
+  driverId      String?
+  driver        Driver?         @relation(fields: [driverId], references: [id])
+  employeeId    String?
+  employee      Employee?       @relation(fields: [employeeId], references: [id])
+  supervisorId  String?
+  supervisor    Supervisor?     @relation(fields: [supervisorId], references: [id])
+  templateId    String
+  template      PayrollTemplate @relation(fields: [templateId], references: [id])
+  basicMonthly  Decimal         @db.Decimal(12, 2)
+  effectiveFrom DateTime        @db.Date
+  overrides     Json? // {componentCode: amount}
+  createdById   String?
+  updatedById   String?
+  createdAt     DateTime        @default(now())
+  updatedAt     DateTime        @updatedAt
+  deletedAt     DateTime?
+
+  @@index([companyId, category])
+}
+
+model Payslip {
+  id                String             @id @default(cuid())
+  companyId         String
+  payslipNo         String
+  category          PersonCategory
+  driverId          String?
+  driver            Driver?            @relation(fields: [driverId], references: [id])
+  employeeId        String?
+  employee          Employee?          @relation(fields: [employeeId], references: [id])
+  supervisorId      String?
+  supervisor        Supervisor?        @relation(fields: [supervisorId], references: [id])
+  templateId        String
+  template          PayrollTemplate    @relation(fields: [templateId], references: [id])
+  periodStart       DateTime           @db.Date
+  periodEnd         DateTime           @db.Date
+  month             Int
+  year              Int
+  workingDays       Decimal            @db.Decimal(5, 2)
+  presentDays       Decimal            @db.Decimal(5, 2)
+  paidLeaveDays     Decimal            @default(0) @db.Decimal(5, 2)
+  halfDays          Decimal            @default(0) @db.Decimal(5, 2)
+  holidayDays       Decimal            @default(0) @db.Decimal(5, 2)
+  tripCount         Int                @default(0)
+  totalKm           Decimal            @default(0) @db.Decimal(10, 2)
+  grossEarnings     Decimal            @db.Decimal(14, 2)
+  totalDeductions   Decimal            @db.Decimal(14, 2)
+  employerContrib   Decimal            @default(0) @db.Decimal(14, 2)
+  netPay            Decimal            @db.Decimal(14, 2)
+  status            PayslipStatus      @default(GENERATED)
+  inputs            Json? // snapshot of variables used
+  lines             PayslipLine[]
+  advanceDeductions AdvanceDeduction[]
+  createdById       String?
+  updatedById       String?
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
+  deletedAt         DateTime?
+
+  @@unique([companyId, payslipNo])
+  @@index([companyId, year, month])
+}
+
+model PayslipLine {
+  id        String            @id @default(cuid())
+  payslipId String
+  payslip   Payslip           @relation(fields: [payslipId], references: [id], onDelete: Cascade)
+  code      String
+  name      String
+  category  ComponentCategory
+  amount    Decimal           @db.Decimal(12, 2)
+  basis     String? // human-readable calc e.g. "18,000 × 24/26"
+  sortOrder Int               @default(0)
+}
+
+// ─────────────────────────── Cash book & expenses ───────────────────────────
+
+model DayBookEntry {
+  id            String       @id @default(cuid())
+  companyId     String
+  entryDate     DateTime     @db.Date
+  type          LedgerType
+  category      String
+  description   String?
+  amount        Decimal      @db.Decimal(14, 2)
+  paymentMode   String? // Cash / UPI / NEFT / Cheque
+  reference     String?
+  bankAccountId String?
+  bankAccount   BankAccount? @relation(fields: [bankAccountId], references: [id])
+  // optional link to the source record that produced this posting
+  sourceType    String?
+  sourceId      String?
+  createdById   String?
+  updatedById   String?
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+  deletedAt     DateTime?
+
+  @@index([companyId, entryDate])
+}
+
+model ExpenseCategory {
+  id          String    @id @default(cuid())
+  companyId   String
+  name        String
+  reportGroup String? // MECHANICAL | RTO | BATTERY | TYRE | OTHERS — drives P&L columns
+  sortOrder   Int       @default(0)
+  isActive    Boolean   @default(true)
+  expenses    Expense[]
+  createdById String?
+  updatedById String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  deletedAt   DateTime?
+
+  @@unique([companyId, name])
+}
+
+model Expense {
+  id            String          @id @default(cuid())
+  companyId     String
+  categoryId    String
+  category      ExpenseCategory @relation(fields: [categoryId], references: [id])
+  expenseDate   DateTime        @db.Date
+  vehicleId     String?
+  vehicle       Vehicle?        @relation(fields: [vehicleId], references: [id])
+  expenseType   String?
+  driverId      String?
+  driver        Driver?         @relation(fields: [driverId], references: [id])
+  siteId        String?
+  site          Site?           @relation(fields: [siteId], references: [id])
+  amount        Decimal         @db.Decimal(14, 2)
+  paidAmount    Decimal         @default(0) @db.Decimal(14, 2)
+  paymentStatus PaymentStatus   @default(UNPAID)
+  remarks       String?
+  approvedBy    String?
+  hasBill       Boolean         @default(false) // "Bill Upload Status"
+  approvalState ApprovalState   @default(NOT_REQUIRED)
+  createdById   String?
+  updatedById   String?
+  createdAt     DateTime        @default(now())
+  updatedAt     DateTime        @updatedAt
+  deletedAt     DateTime?
+
+  @@index([companyId, expenseDate])
+  @@index([categoryId])
+}
+
+// ─────────────────────────── Loans & advances ───────────────────────────
+
+model Loan {
+  id           String        @id @default(cuid())
+  companyId    String
+  loanUid      String
+  loanType     String // Vehicle / Business / Property / Other
+  referenceId  String? // lender's loan account ref
+  loanFor      String // VEHICLE | OTHER
+  vehicleId    String?
+  vehicle      Vehicle?      @relation(fields: [vehicleId], references: [id])
+  siteId       String?
+  site         Site?         @relation(fields: [siteId], references: [id])
+  principal    Decimal       @db.Decimal(14, 2)
+  interestPct  Decimal       @db.Decimal(6, 3)
+  tenureMonths Int
+  startDate    DateTime      @db.Date
+  endDate      DateTime      @db.Date
+  emiAmount    Decimal       @db.Decimal(14, 2)
+  emiDueDay    Int // day of month
+  banker       String
+  accountNo    String?
+  remarks      String?
+  status       LoanStatus    @default(ACTIVE)
+  emis         EmiSchedule[]
+  createdById  String?
+  updatedById  String?
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+  deletedAt    DateTime?
+
+  @@unique([companyId, loanUid])
+}
+
+model EmiSchedule {
+  id            String    @id @default(cuid())
+  loanId        String
+  loan          Loan      @relation(fields: [loanId], references: [id], onDelete: Cascade)
+  installmentNo Int
+  dueDate       DateTime  @db.Date
+  openingBal    Decimal   @db.Decimal(14, 2)
+  principal     Decimal   @db.Decimal(14, 2)
+  interest      Decimal   @db.Decimal(14, 2)
+  emiAmount     Decimal   @db.Decimal(14, 2)
+  closingBal    Decimal   @db.Decimal(14, 2)
+  status        EmiStatus @default(DUE)
+  paidDate      DateTime? @db.Date
+  paidAmount    Decimal?  @db.Decimal(14, 2)
+  paymentRef    String?
+
+  @@unique([loanId, installmentNo])
+  @@index([dueDate, status])
+}
+
+/// Advances for drivers and office employees; recovered through payroll
+model EmployeeAdvance {
+  id               String             @id @default(cuid())
+  companyId        String
+  advanceRef       String
+  personCategory   PersonCategory
+  driverId         String?
+  driver           Driver?            @relation(fields: [driverId], references: [id])
+  employeeId       String?
+  employee         Employee?          @relation(fields: [employeeId], references: [id])
+  advanceType      String // Salary Advance / Personal Loan / Festival
+  requestDate      DateTime           @db.Date
+  approvalDate     DateTime?          @db.Date
+  approvedBy       String?
+  amount           Decimal            @db.Decimal(12, 2)
+  recoveryStart    DateTime           @db.Date
+  monthlyDeduction Decimal            @db.Decimal(12, 2)
+  installments     Int
+  paymentMode      String?
+  approvalState    ApprovalState      @default(NOT_REQUIRED)
+  status           String             @default("ACTIVE") // ACTIVE | CLOSED
+  deductions       AdvanceDeduction[]
+  createdById      String?
+  updatedById      String?
+  createdAt        DateTime           @default(now())
+  updatedAt        DateTime           @updatedAt
+  deletedAt        DateTime?
+
+  @@unique([companyId, advanceRef])
+}
+
+model AdvanceDeduction {
+  id         String          @id @default(cuid())
+  advanceId  String
+  advance    EmployeeAdvance @relation(fields: [advanceId], references: [id], onDelete: Cascade)
+  payslipId  String?
+  payslip    Payslip?        @relation(fields: [payslipId], references: [id])
+  deductDate DateTime        @db.Date
+  amount     Decimal         @db.Decimal(12, 2)
+}
+
+// ─────────────────────────────── Vendors ───────────────────────────────
+
+/// Shared supplier master: workshops, tyre dealers, retreaders, battery dealers
+model Vendor {
+  id          String            @id @default(cuid())
+  companyId   String
+  name        String
+  vendorType  String // WORKSHOP | TYRE | RETREAD | BATTERY | SPARES | OTHER
+  gstin       String?
+  phone       String?
+  email       String?
+  address     String?
+  isActive    Boolean           @default(true)
+  tyres       Tyre[]
+  retreads    TyreRetread[]
+  bills       MaintenanceBill[]
+  jobCards    JobCard[]
+  batteries   Battery[]
+  createdById String?
+  updatedById String?
+  createdAt   DateTime          @default(now())
+  updatedAt   DateTime          @updatedAt
+  deletedAt   DateTime?
+
+  @@index([companyId, vendorType])
+}
+
+// ─────────────────────────────── Tyres ───────────────────────────────
+
+/// Inventory item (brand / size / model / pattern)
+model TyreItem {
+  id          String    @id @default(cuid())
+  companyId   String
+  brand       String
+  size        String // 295/80 R22.5
+  model       String?
+  pattern     String?
+  tyres       Tyre[]
+  createdById String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  deletedAt   DateTime?
+
+  @@unique([companyId, brand, size, model])
+}
+
+/// Tyre master = Purchase record + current lifecycle state
+model Tyre {
+  id               String             @id @default(cuid())
+  companyId        String
+  tyreUid          String // Tyre ID (system)
+  tyreNumber       String // serial moulded on tyre
+  itemId           String
+  item             TyreItem           @relation(fields: [itemId], references: [id])
+  purchaseDate     DateTime           @db.Date
+  vendorId         String?
+  vendor           Vendor?            @relation(fields: [vendorId], references: [id])
+  invoiceNo        String?
+  price            Decimal            @db.Decimal(12, 2)
+  paidAmount       Decimal            @default(0) @db.Decimal(12, 2)
+  targetKm         Int?
+  treadMm          Decimal?           @db.Decimal(5, 2) // new tread depth
+  status           TyreStatus         @default(IN_STOCK)
+  // current location / fitment (denormalised for fast lists)
+  locationLevel    ScopeLevel?
+  locationId       String?
+  currentVehicleId String?
+  currentPosition  TyrePosition?
+  runningKm        Decimal            @default(0) @db.Decimal(12, 1)
+  retreadCount     Int                @default(0)
+  distributions    TyreDistribution[]
+  allocations      TyreAllocation[]
+  inspections      TyreInspection[]
+  retreads         TyreRetread[]
+  scrap            TyreScrap?
+  createdById      String?
+  updatedById      String?
+  createdAt        DateTime           @default(now())
+  updatedAt        DateTime           @updatedAt
+  deletedAt        DateTime?
+
+  @@unique([companyId, tyreUid])
+  @@index([companyId, status])
+}
+
+model TyreDistribution {
+  id           String     @id @default(cuid())
+  companyId    String
+  tyreId       String
+  tyre         Tyre       @relation(fields: [tyreId], references: [id])
+  batchRef     String? // groups a bulk distribution
+  level        ScopeLevel
+  targetId     String // zone/site/route id
+  handoverDate DateTime   @db.Date
+  handoverBy   String?
+  handoverTo   String?
+  reason       String?
+  notes        String?
+  createdById  String?
+  createdAt    DateTime   @default(now())
+  deletedAt    DateTime?
+
+  @@index([tyreId])
+}
+
+/// Fitment to a vehicle position. Rotation = close current row (removedAt) + new row.
+model TyreAllocation {
+  id            String       @id @default(cuid())
+  companyId     String
+  tyreId        String
+  tyre          Tyre         @relation(fields: [tyreId], references: [id])
+  vehicleId     String
+  vehicle       Vehicle      @relation(fields: [vehicleId], references: [id])
+  position      TyrePosition
+  allotDate     DateTime     @db.Date
+  fitmentKm     Decimal      @db.Decimal(12, 1)
+  removedAt     DateTime?    @db.Date
+  removalKm     Decimal?     @db.Decimal(12, 1)
+  removalReason String? // ROTATION | RETREAD | SCRAP | PUNCTURE
+  notes         String?
+  createdById   String?
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+  deletedAt     DateTime?
+
+  @@index([vehicleId, removedAt])
+  @@index([tyreId])
+}
+
+model TyreInspection {
+  id          String        @id @default(cuid())
+  companyId   String
+  tyreId      String
+  tyre        Tyre          @relation(fields: [tyreId], references: [id])
+  vehicleId   String?
+  vehicle     Vehicle?      @relation(fields: [vehicleId], references: [id])
+  inspectDate DateTime      @db.Date
+  odometer    Decimal?      @db.Decimal(12, 1)
+  treadMm     Decimal?      @db.Decimal(5, 2)
+  pressurePsi Decimal?      @db.Decimal(5, 1)
+  condition   TyreCondition
+  cost        Decimal?      @db.Decimal(10, 2)
+  remarks     String?
+  createdById String?
+  createdAt   DateTime      @default(now())
+  deletedAt   DateTime?
+
+  @@index([companyId, inspectDate])
+}
+
+model TyreRetread {
+  id           String    @id @default(cuid())
+  companyId    String
+  tyreId       String
+  tyre         Tyre      @relation(fields: [tyreId], references: [id])
+  vehicleId    String?
+  vehicle      Vehicle?  @relation(fields: [vehicleId], references: [id])
+  sentDate     DateTime  @db.Date
+  vendorId     String?
+  vendor       Vendor?   @relation(fields: [vendorId], references: [id])
+  status       String    @default("SENT") // SENT | RECEIVED | REJECTED
+  receivedDate DateTime? @db.Date
+  cost         Decimal?  @db.Decimal(10, 2)
+  newTreadMm   Decimal?  @db.Decimal(5, 2)
+  createdById  String?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  deletedAt    DateTime?
+}
+
+model TyreScrap {
+  id          String    @id @default(cuid())
+  companyId   String
+  tyreId      String    @unique
+  tyre        Tyre      @relation(fields: [tyreId], references: [id])
+  vehicleId   String?
+  vehicle     Vehicle?  @relation(fields: [vehicleId], references: [id])
+  scrapDate   DateTime  @db.Date
+  runKm       Decimal?  @db.Decimal(12, 1)
+  scrapKm     Decimal?  @db.Decimal(12, 1) // odometer at scrap
+  scrapValue  Decimal?  @db.Decimal(10, 2)
+  notes       String?
+  createdById String?
+  createdAt   DateTime  @default(now())
+  deletedAt   DateTime?
+}
+
+// ─────────────────────────────── Maintenance ───────────────────────────────
+
+model MaintenanceBill {
+  id            String                @id @default(cuid())
+  companyId     String
+  entryDate     DateTime              @db.Date
+  billNo        String?
+  billDate      DateTime?             @db.Date
+  vendorId      String
+  vendor        Vendor                @relation(fields: [vendorId], references: [id])
+  workshop      String?
+  vehicleId     String
+  vehicle       Vehicle               @relation(fields: [vehicleId], references: [id])
+  odometer      Decimal?              @db.Decimal(12, 1)
+  kind          MaintenanceKind       @default(CORRECTIVE)
+  jobCardId     String?               @unique
+  jobCard       JobCard?              @relation(fields: [jobCardId], references: [id])
+  paymentType   String // Cash / Credit / UPI / NEFT / Cheque
+  paymentStatus PaymentStatus
+  total         Decimal               @db.Decimal(14, 2)
+  paidAmount    Decimal               @db.Decimal(14, 2)
+  balanceDue    Decimal               @db.Decimal(14, 2)
+  txnDate       DateTime?             @db.Date
+  txnRef        String?
+  remarks       String?
+  approvalState ApprovalState         @default(NOT_REQUIRED)
+  items         MaintenanceBillItem[]
+  createdById   String?
+  updatedById   String?
+  createdAt     DateTime              @default(now())
+  updatedAt     DateTime              @updatedAt
+  deletedAt     DateTime?
+
+  @@index([companyId, entryDate])
+  @@index([vehicleId])
+}
+
+model MaintenanceBillItem {
+  id          String          @id @default(cuid())
+  billId      String
+  bill        MaintenanceBill @relation(fields: [billId], references: [id], onDelete: Cascade)
+  itemType    String // PART | SERVICE | LABOUR
+  description String
+  qty         Decimal         @db.Decimal(10, 2)
+  rate        Decimal         @db.Decimal(12, 2)
+  amount      Decimal         @db.Decimal(14, 2)
+}
+
+model PmRule {
+  id              String    @id @default(cuid())
+  companyId       String
+  vehicleId       String
+  vehicle         Vehicle   @relation(fields: [vehicleId], references: [id])
+  service         String // Engine oil change, Greasing, Brake check …
+  intervalKm      Int?
+  intervalDays    Int?
+  lastServiceKm   Decimal?  @db.Decimal(12, 1)
+  lastServiceDate DateTime? @db.Date
+  nextDueKm       Decimal?  @db.Decimal(12, 1) // computed
+  nextDueDate     DateTime? @db.Date // computed
+  status          String    @default("OK") // OK | DUE_SOON | OVERDUE
+  isActive        Boolean   @default(true)
+  jobCards        JobCard[]
+  createdById     String?
+  updatedById     String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  deletedAt       DateTime?
+
+  @@index([companyId, status])
+}
+
+model Incident {
+  id           String         @id @default(cuid())
+  companyId    String
+  vehicleId    String
+  vehicle      Vehicle        @relation(fields: [vehicleId], references: [id])
+  nature       IncidentNature
+  severity     Severity
+  machineState String? // RUNNING | STOPPED | TOWED
+  issue        String
+  reportedOn   DateTime
+  location     String?
+  lat          Decimal?       @db.Decimal(10, 7)
+  lng          Decimal?       @db.Decimal(10, 7)
+  status       String         @default("OPEN") // OPEN | JOB_CARD | RESOLVED
+  resolvedAt   DateTime?
+  downtimeHrs  Decimal?       @db.Decimal(8, 2)
+  jobCards     JobCard[]
+  createdById  String?
+  updatedById  String?
+  createdAt    DateTime       @default(now())
+  updatedAt    DateTime       @updatedAt
+  deletedAt    DateTime?
+
+  @@index([companyId, reportedOn])
+}
+
+model JobCard {
+  id          String           @id @default(cuid())
+  companyId   String
+  jobCardNo   String
+  vehicleId   String
+  vehicle     Vehicle          @relation(fields: [vehicleId], references: [id])
+  source      JobCardSource
+  pmRuleId    String?
+  pmRule      PmRule?          @relation(fields: [pmRuleId], references: [id])
+  incidentId  String?
+  incident    Incident?        @relation(fields: [incidentId], references: [id])
+  description String // Service / Issue
+  startDate   DateTime         @db.Date
+  endDate     DateTime?        @db.Date
+  odometer    Decimal?         @db.Decimal(12, 1)
+  vendorId    String?
+  vendor      Vendor?          @relation(fields: [vendorId], references: [id])
+  workshop    String?
+  status      JobCardStatus    @default(OPEN)
+  items       JobCardItem[]
+  bill        MaintenanceBill?
+  createdById String?
+  updatedById String?
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+  deletedAt   DateTime?
+
+  @@unique([companyId, jobCardNo])
+}
+
+model JobCardItem {
+  id          String  @id @default(cuid())
+  jobCardId   String
+  jobCard     JobCard @relation(fields: [jobCardId], references: [id], onDelete: Cascade)
+  itemType    String // PART | LABOUR
+  description String
+  qty         Decimal @db.Decimal(10, 2)
+  rate        Decimal @db.Decimal(12, 2)
+  amount      Decimal @db.Decimal(14, 2)
+}
+
+model Warranty {
+  id          String          @id @default(cuid())
+  companyId   String
+  warrantyNo  String
+  vehicleId   String
+  vehicle     Vehicle         @relation(fields: [vehicleId], references: [id])
+  type        String // Vehicle / Engine / Gearbox / AC / Body
+  provider    String
+  startDate   DateTime        @db.Date
+  endDate     DateTime        @db.Date
+  coverageKm  Int?
+  status      String          @default("ACTIVE") // ACTIVE | EXPIRED | VOID
+  claims      WarrantyClaim[]
+  createdById String?
+  updatedById String?
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime        @updatedAt
+  deletedAt   DateTime?
+
+  @@unique([companyId, warrantyNo])
+}
+
+model WarrantyClaim {
+  id             String   @id @default(cuid())
+  warrantyId     String
+  warranty       Warranty @relation(fields: [warrantyId], references: [id], onDelete: Cascade)
+  claimNo        String
+  claimDate      DateTime @db.Date
+  description    String?
+  amount         Decimal  @db.Decimal(12, 2)
+  approvedAmount Decimal? @db.Decimal(12, 2)
+  status         String   @default("SUBMITTED") // SUBMITTED | APPROVED | REJECTED | SETTLED
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+}
+
+// ─────────────────────────────── Battery ───────────────────────────────
+
+model Battery {
+  id               String           @id @default(cuid())
+  companyId        String
+  brand            String
+  model            String
+  serialNo         String
+  batteryType      String? // Lead-acid / SMF / Lithium
+  capacityAh       Int?
+  voltage          Int?
+  colour           String?
+  purchaseDate     DateTime         @db.Date
+  vendorId         String
+  vendor           Vendor           @relation(fields: [vendorId], references: [id])
+  invoiceNo        String
+  cost             Decimal          @db.Decimal(12, 2)
+  gstAmount        Decimal          @default(0) @db.Decimal(12, 2)
+  total            Decimal          @db.Decimal(12, 2)
+  paymentStatus    PaymentStatus    @default(UNPAID)
+  warrantyMonths   Int
+  warrantyStart    DateTime         @db.Date
+  warrantyEnd      DateTime         @db.Date
+  installationDate DateTime?        @db.Date
+  vehicleId        String?
+  vehicle          Vehicle?         @relation(fields: [vehicleId], references: [id])
+  odometer         Decimal?         @db.Decimal(12, 1)
+  driverId         String?
+  driver           Driver?          @relation(fields: [driverId], references: [id])
+  siteId           String?
+  site             Site?            @relation(fields: [siteId], references: [id])
+  approvedBy       String?
+  lastServiceDate  DateTime?        @db.Date
+  nextServiceDue   DateTime?        @db.Date
+  status           BatteryStatus    @default(IN_STOCK)
+  isActive         Boolean          @default(true)
+  inactiveDate     DateTime?        @db.Date
+  notes            String?
+  services         BatteryService[]
+  createdById      String?
+  updatedById      String?
+  createdAt        DateTime         @default(now())
+  updatedAt        DateTime         @updatedAt
+  deletedAt        DateTime?
+
+  @@unique([companyId, serialNo])
+}
+
+model BatteryService {
+  id          String    @id @default(cuid())
+  companyId   String
+  batteryId   String
+  battery     Battery   @relation(fields: [batteryId], references: [id])
+  vehicleId   String?
+  vehicle     Vehicle?  @relation(fields: [vehicleId], references: [id])
+  serviceDate DateTime  @db.Date
+  type        String // SERVICE | CHARGING | REPLACEMENT | WARRANTY_CLAIM
+  details     String?
+  cost        Decimal?  @db.Decimal(10, 2)
+  doneBy      String?
+  createdById String?
+  createdAt   DateTime  @default(now())
+  deletedAt   DateTime?
+}
+
+// ─────────────────────────────── GPS ───────────────────────────────
+
+model GpsVendor {
+  id            String      @id @default(cuid())
+  companyId     String
+  name          String
+  gstin         String?
+  sellerName    String?
+  sellerPhone   String?
+  sellerEmail   String?
+  sellerAddress String?
+  startDate     DateTime?   @db.Date
+  adapterKey    String? // which ingestion adapter: "generic-push", "vendor-x-pull" …
+  adapterConfig Json? // endpoint / api key ref / poll interval (secrets via env, not here)
+  isActive      Boolean     @default(true)
+  devices       GpsDevice[]
+  createdById   String?
+  updatedById   String?
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+  deletedAt     DateTime?
+
+  @@index([companyId])
+}
+
+model GpsDevice {
+  id          String         @id @default(cuid())
+  companyId   String
+  vehicleId   String?
+  vehicle     Vehicle?       @relation(fields: [vehicleId], references: [id])
+  vendorId    String
+  vendor      GpsVendor      @relation(fields: [vendorId], references: [id])
+  model       String?
+  simNo       String?
+  imei        String
+  paymentType GpsPaymentType
+  amount      Decimal        @db.Decimal(10, 2)
+  planStart   DateTime?      @db.Date
+  planEnd     DateTime?      @db.Date
+  installDate DateTime?      @db.Date
+  isActive    Boolean        @default(true)
+  lastSeenAt  DateTime? // Online if within N minutes
+  lastLat     Decimal?       @db.Decimal(10, 7)
+  lastLng     Decimal?       @db.Decimal(10, 7)
+  lastSpeed   Decimal?       @db.Decimal(6, 2)
+  positions   GpsPosition[]
+  createdById String?
+  updatedById String?
+  createdAt   DateTime       @default(now())
+  updatedAt   DateTime       @updatedAt
+  deletedAt   DateTime?
+
+  @@unique([companyId, imei])
+}
+
+/// High-volume telemetry. No audit columns; partition by month later if needed.
+model GpsPosition {
+  id         BigInt     @id @default(autoincrement())
+  companyId  String
+  deviceId   String?
+  device     GpsDevice? @relation(fields: [deviceId], references: [id])
+  vehicleId  String?
+  vehicle    Vehicle?   @relation(fields: [vehicleId], references: [id])
+  driverId   String? // when sourced from driver mobile app
+  source     String // DEVICE | MOBILE
+  recordedAt DateTime
+  receivedAt DateTime   @default(now())
+  lat        Decimal    @db.Decimal(10, 7)
+  lng        Decimal    @db.Decimal(10, 7)
+  speedKmph  Decimal?   @db.Decimal(6, 2)
+  heading    Decimal?   @db.Decimal(5, 1)
+  ignition   Boolean?
+  odometer   Decimal?   @db.Decimal(12, 1)
+
+  @@index([vehicleId, recordedAt])
+  @@index([deviceId, recordedAt])
+  @@index([companyId, recordedAt])
+}
+
+// ─────────────────────────────── Budget ───────────────────────────────
+
+model BudgetPlan {
+  id          String      @id @default(cuid())
+  companyId   String
+  name        String
+  month       Int
+  year        Int
+  status      String      @default("DRAFT") // DRAFT | FINAL
+  rows        BudgetRow[]
+  createdById String?
+  updatedById String?
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+  deletedAt   DateTime?
+
+  @@unique([companyId, year, month, name])
+}
+
+/// One planning line per route/vehicle. Inputs are columns; outputs recalculated server-side.
+model BudgetRow {
+  id               String     @id @default(cuid())
+  planId           String
+  plan             BudgetPlan @relation(fields: [planId], references: [id], onDelete: Cascade)
+  siteId           String?
+  site             Site?      @relation(fields: [siteId], references: [id])
+  routeId          String?
+  route            Route?     @relation(fields: [routeId], references: [id])
+  vehicleId        String?
+  vehicle          Vehicle?   @relation(fields: [vehicleId], references: [id])
+  // Operating days & KM
+  freezeKm         Decimal?   @db.Decimal(10, 2)
+  operatingDays    Int?
+  billingKm        Decimal?   @db.Decimal(10, 2)
+  limitKm          Decimal?   @db.Decimal(10, 2)
+  extraKm          Decimal?   @db.Decimal(10, 2)
+  // Billing & revenue
+  rent             Decimal?   @db.Decimal(14, 2)
+  extraKmAmount    Decimal?   @db.Decimal(14, 2)
+  extraHrsAmount   Decimal?   @db.Decimal(14, 2)
+  fuelRevision     Decimal?   @db.Decimal(14, 2)
+  tollAmount       Decimal?   @db.Decimal(14, 2)
+  totalRevenue     Decimal?   @db.Decimal(14, 2)
+  targetMarginPct  Decimal?   @db.Decimal(5, 2)
+  // Fuel & mileage
+  mileageKmpl      Decimal?   @db.Decimal(6, 2)
+  fuelRate         Decimal?   @db.Decimal(8, 2)
+  fuelCost         Decimal?   @db.Decimal(14, 2)
+  // Maintenance & spares, crew, fixed
+  maintenanceCost  Decimal?   @db.Decimal(14, 2)
+  tyreCost         Decimal?   @db.Decimal(14, 2)
+  driverSalary     Decimal?   @db.Decimal(14, 2)
+  helperSalary     Decimal?   @db.Decimal(14, 2)
+  emiAmount        Decimal?   @db.Decimal(14, 2)
+  insuranceMonthly Decimal?   @db.Decimal(14, 2)
+  taxPermitMonthly Decimal?   @db.Decimal(14, 2)
+  overheads        Decimal?   @db.Decimal(14, 2)
+  // Budget output
+  totalCost        Decimal?   @db.Decimal(14, 2)
+  budgetProfit     Decimal?   @db.Decimal(14, 2)
+  budgetMarginPct  Decimal?   @db.Decimal(6, 2)
+  // Actuals (synced from live data)
+  actualKm         Decimal?   @db.Decimal(10, 2)
+  actualRevenue    Decimal?   @db.Decimal(14, 2)
+  actualCost       Decimal?   @db.Decimal(14, 2)
+  actualProfit     Decimal?   @db.Decimal(14, 2)
+  rag              RagStatus?
+  extra            Json? // any extra columns added later without migration
+  syncedAt         DateTime?
+
+  @@index([planId])
+}
+
+// ─────────────────────────────── Approvals ───────────────────────────────
+
+model ApprovalWorkflow {
+  id          String            @id @default(cuid())
+  companyId   String
+  name        String
+  module      String // EXPENSE | FUEL | TRIP | ADVANCE | MAINTENANCE …
+  siteId      String? // null = all sites
+  site        Site?             @relation(fields: [siteId], references: [id])
+  minAmount   Decimal?          @db.Decimal(14, 2) // workflow applies above this
+  isActive    Boolean           @default(true)
+  steps       ApprovalStep[]
+  requests    ApprovalRequest[]
+  createdById String?
+  updatedById String?
+  createdAt   DateTime          @default(now())
+  updatedAt   DateTime          @updatedAt
+  deletedAt   DateTime?
+
+  @@index([companyId, module])
+}
+
+model ApprovalStep {
+  id              String           @id @default(cuid())
+  workflowId      String
+  workflow        ApprovalWorkflow @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+  stepNo          Int
+  name            String
+  approverRoleId  String?
+  approverUserId  String?
+  thresholdAmount Decimal?         @db.Decimal(14, 2) // step skipped if amount below
+
+  @@unique([workflowId, stepNo])
+}
+
+model ApprovalRequest {
+  id            String           @id @default(cuid())
+  companyId     String
+  workflowId    String
+  workflow      ApprovalWorkflow @relation(fields: [workflowId], references: [id])
+  module        String
+  event         String // CREATE | UPDATE | DELETE
+  entityType    String // "Expense", "FuelEntry" …
+  entityId      String
+  summary       String? // shown in Pending Approvals
+  amount        Decimal?         @db.Decimal(14, 2)
+  currentStepNo Int
+  totalSteps    Int
+  status        ApprovalState    @default(PENDING)
+  submittedById String
+  actions       ApprovalAction[]
+  createdAt     DateTime         @default(now())
+  updatedAt     DateTime         @updatedAt
+  closedAt      DateTime?
+
+  @@index([companyId, status])
+  @@index([entityType, entityId])
+}
+
+model ApprovalAction {
+  id        String          @id @default(cuid())
+  requestId String
+  request   ApprovalRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  stepNo    Int
+  actorId   String
+  decision  ApprovalState // APPROVED | REJECTED
+  comment   String?
+  actedAt   DateTime        @default(now())
+}
+
+// ─────────────────────────────── Tickets ───────────────────────────────
+
+model Ticket {
+  id                String          @id @default(cuid())
+  companyId         String
+  ticketNo          String
+  classification    TicketClass
+  incidentType      String? // Accident / Breakdown / Complaint / Late Arrival / Bug …
+  category          String? // TECHNICAL | COMPLAINT (tabs)
+  reportFor         String? // Vehicle / Driver / Route / App
+  vehicleId         String?
+  vehicle           Vehicle?        @relation(fields: [vehicleId], references: [id])
+  driverId          String?
+  driver            Driver?         @relation(fields: [driverId], references: [id])
+  routeId           String?
+  route             Route?          @relation(fields: [routeId], references: [id])
+  shiftCode         String?
+  location          String?
+  subject           String
+  occurredAt        DateTime?
+  description       String?
+  cause             String?
+  responsiblePerson String?
+  priority          Severity        @default(MEDIUM)
+  workflowStage     String          @default("REPORTED") // REPORTED → ASSIGNED → INVESTIGATING → RESOLVED
+  status            TicketStatus    @default(OPEN)
+  assignedToId      String?
+  closedAt          DateTime?
+  comments          TicketComment[]
+  createdById       String?
+  updatedById       String?
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
+  deletedAt         DateTime?
+
+  @@unique([companyId, ticketNo])
+  @@index([companyId, status])
+}
+
+model TicketComment {
+  id        String   @id @default(cuid())
+  ticketId  String
+  ticket    Ticket   @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  authorId  String
+  body      String
+  createdAt DateTime @default(now())
+}
+
+// ─────────────────────────────── Form Creator ───────────────────────────────
+
+model FormTemplate {
+  id          String           @id @default(cuid())
+  companyId   String
+  name        String
+  event       FormEvent
+  fields      Json // [{key,label,type:text|number|date|select|checkbox|photo|signature|gps,required,options}]
+  siteIds     String[] // empty = all sites
+  isActive    Boolean          @default(true)
+  version     Int              @default(1)
+  submissions FormSubmission[]
+  createdById String?
+  updatedById String?
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+  deletedAt   DateTime?
+
+  @@index([companyId, event])
+}
+
+model FormSubmission {
+  id              String       @id @default(cuid())
+  companyId       String
+  templateId      String
+  template        FormTemplate @relation(fields: [templateId], references: [id])
+  templateVersion Int
+  entityType      String? // Trip / Expense / FuelEntry
+  entityId        String?
+  values          Json // photos/signatures stored as attachment ids
+  lat             Decimal?     @db.Decimal(10, 7)
+  lng             Decimal?     @db.Decimal(10, 7)
+  submittedById   String
+  submittedAt     DateTime     @default(now())
+
+  @@index([entityType, entityId])
+}
+
+// ─────────────────────────────── Alerts & notifications ───────────────────────────────
+
+model AlertRule {
+  id                String     @id @default(cuid())
+  companyId         String
+  group             AlertGroup
+  key               String // e.g. VEHICLE_INSURANCE, DRIVER_BADGE, EMI_DUE, PM_DUE
+  name              String
+  isEnabled         Boolean    @default(true)
+  daysBefore        Int        @default(15)
+  repeatEveryDays   Int? // null = once
+  ageThresholdYears Int? // VEHICLE_AGE
+  sendSms           Boolean    @default(false)
+  sendEmail         Boolean    @default(false)
+  sendWhatsapp      Boolean    @default(false)
+  phones            String? // comma-separated
+  emails            String? // comma-separated
+  createdById       String?
+  updatedById       String?
+  createdAt         DateTime   @default(now())
+  updatedAt         DateTime   @updatedAt
+  deletedAt         DateTime?
+
+  @@unique([companyId, key])
+}
+
+model Notification {
+  id         String                 @id @default(cuid())
+  companyId  String
+  userId     String? // null = broadcast to all users with module access
+  user       User?                  @relation(fields: [userId], references: [id])
+  ruleKey    String?
+  group      AlertGroup?
+  severity   Severity               @default(MEDIUM)
+  title      String
+  body       String?
+  link       String? // front-end route, e.g. /vehicles/abc
+  entityType String?
+  entityId   String?
+  dedupeKey  String? // ruleKey:entityId:dueDate — prevents duplicate daily alerts
+  readAt     DateTime?
+  createdAt  DateTime               @default(now())
+  deliveries NotificationDelivery[]
+
+  @@unique([companyId, dedupeKey])
+  @@index([companyId, userId, readAt])
+}
+
+/// Outbox for SMS / Email / WhatsApp via pluggable providers
+model NotificationDelivery {
+  id             String         @id @default(cuid())
+  notificationId String
+  notification   Notification   @relation(fields: [notificationId], references: [id], onDelete: Cascade)
+  channel        NotifyChannel
+  recipient      String
+  status         DeliveryStatus @default(QUEUED)
+  provider       String?
+  providerRef    String?
+  error          String?
+  attempts       Int            @default(0)
+  sentAt         DateTime?
+  createdAt      DateTime       @default(now())
+
+  @@index([status])
+}
+
+// ─────────────────────────────── Custom reports ───────────────────────────────
+
+model CustomReport {
+  id          String    @id @default(cuid())
+  companyId   String
+  name        String
+  module      String // trips | fuel | expenses | vehicles …
+  definition  Json // {fields:[], filters:[], groupBy:[], aggregates:[], orientation:"vertical"|"horizontal"}
+  isShared    Boolean   @default(true)
+  createdById String?
+  updatedById String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  deletedAt   DateTime?
+
+  @@index([companyId])
+}
+
+// ─────────────────────────────── Cross-cutting ───────────────────────────────
+
+/// Any file on any record. Bytes live behind the StorageService (local disk now, S3 later).
+model Attachment {
+  id          String    @id @default(cuid())
+  companyId   String
+  entityType  String // "Vehicle", "VehiclePermit", "Driver", "Expense", "Ticket" …
+  entityId    String
+  docType     String? // LICENSE, AADHAAR, PVC, BGV, MEDICAL, RC, INSURANCE, BILL, PHOTO …
+  fileName    String
+  mimeType    String
+  sizeBytes   Int
+  storageKey  String
+  createdById String?
+  createdAt   DateTime  @default(now())
+  deletedAt   DateTime?
+
+  @@index([entityType, entityId])
+}
+
+model AuditLog {
+  id         BigInt   @id @default(autoincrement())
+  companyId  String
+  userId     String?
+  action     String // CREATE | UPDATE | DELETE | DEACTIVATE | REACTIVATE | LOGIN | EXPORT | APPROVE
+  entityType String
+  entityId   String?
+  before     Json?
+  after      Json?
+  ip         String?
+  createdAt  DateTime @default(now())
+
+  @@index([companyId, entityType, entityId])
+  @@index([companyId, createdAt])
+}

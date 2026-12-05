@@ -1,0 +1,42 @@
+# Render Blueprint — hosts the API (apps/api) on the free plan.
+# Database: create a free Postgres on neon.tech and paste its connection string as DATABASE_URL
+# when Render asks (it is marked sync:false, so it never lives in this file).
+services:
+  - type: web
+    name: tharaifleet-api
+    runtime: node
+    plan: free
+    region: singapore
+    buildCommand: npm ci --include=dev && npm run build:shared && npm run build -w @tharai/api
+    # migrate → seed sample data only if the database is empty → start
+    startCommand: npm run start:prod -w @tharai/api
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        sync: false
+      - key: JWT_ACCESS_SECRET
+        generateValue: true
+      - key: JWT_REFRESH_SECRET
+        generateValue: true
+      - key: JWT_ACCESS_TTL
+        value: 15m
+      - key: JWT_REFRESH_TTL
+        value: 7d
+      - key: CORS_ORIGIN
+        value: https://tharaifleet.netlify.app
+      - key: STORAGE_DRIVER
+        value: local
+      - key: STORAGE_DIR
+        value: ./storage
+      - key: GPS_SIMULATOR
+        value: "on"
+      - key: SMS_PROVIDER
+        value: console
+      - key: WHATSAPP_PROVIDER
+        value: console
+      - key: EMAIL_PROVIDER
+        value: console

@@ -1,0 +1,29 @@
+# Netlify — hosts the web screens (apps/web).
+# API calls (/api/*) are forwarded to the Render API so the whole app runs on one address
+# and the login cookie works without cross-site settings.
+
+[build]
+  base = "."
+  command = "npm run build:shared && npm run build -w @tharai/web"
+  publish = "apps/web/dist"
+
+[build.environment]
+  NODE_VERSION = "22"
+
+# 1) API → Render. Change the host if Render gives your service a different name.
+[[redirects]]
+  from = "/api/*"
+  to = "https://tharaifleet-api.onrender.com/api/:splat"
+  status = 200
+  force = true
+
+# 2) Single-page app: every other path loads index.html (React Router handles it)
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200
+
+[[headers]]
+  for = "/assets/*"
+  [headers.values]
+    Cache-Control = "public, max-age=31536000, immutable"

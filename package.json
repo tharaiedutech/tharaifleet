@@ -1,0 +1,23 @@
+{
+  "name": "tharai-fleet",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Tharai Fleet — fleet management ERP by Tharai Travelss",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "build:shared": "npm run build -w @tharai/shared",
+    "build": "npm run build:shared && npm run build -w @tharai/api && npm run build -w @tharai/web",
+    "dev:api": "npm run build:shared && npm run dev -w @tharai/api",
+    "dev:web": "npm run dev -w @tharai/web",
+    "db:migrate": "npm run prisma:migrate -w @tharai/api",
+    "db:seed": "npm run seed -w @tharai/api",
+    "db:reset": "npm run db:reset -w @tharai/api",
+    "test": "npm run test -w @tharai/api"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
